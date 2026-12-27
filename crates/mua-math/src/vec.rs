@@ -291,5 +291,4 @@ mod tests {
         assert!(a.lerp(b, 1.0).approx_eq(b));
         assert!(a.lerp(b, 0.5).approx_eq(Vec3::new(5.0, 10.0, 15.0)));
     }
-
 }

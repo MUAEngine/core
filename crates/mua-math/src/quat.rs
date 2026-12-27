@@ -253,6 +253,4 @@ mod tests {
         let b = Quat::new(0.0, 0.0, -0.0, -1.0); // same rotation, opposite sign
         assert!(crate::approx_eq(a.slerp(b, 0.5).length(), 1.0));
     }
-
-
 }
