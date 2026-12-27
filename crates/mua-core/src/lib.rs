@@ -44,10 +44,14 @@
 //! assert_eq!(world.get::<Position>(e), Some(&Position { x: 1.0, y: 2.0 }));
 //! ```
 
+mod framegraph;
 mod job;
 mod time;
 mod world;
 
+pub use framegraph::{
+    Access, CompiledGraph, FrameGraph, GraphError, PassBuilder, PassId, ResourceDesc, ResourceId,
+};
 pub use job::{JobPool, JobStats};
 pub use time::{Time, TimeStep};
 pub use world::{Component, Entity, World};
