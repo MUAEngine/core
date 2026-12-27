@@ -16,15 +16,16 @@ nothing above. See the [architecture overview](https://github.com/MUAEngine/docs
 
 ---
 
-## Planned crates
+## Crates
 
-| Crate | Layer | What |
-|-------|-------|------|
-| `mua-math` | L2 | SIMD vectors, matrices, quaternions, affine transforms, with scalar fallback |
-| `mua-mem` | L2 | Arena, pool and stack allocators; per-subsystem budgets; leak reporting in debug |
-| `mua-core` | L2 | Archetype ECS, work-stealing job system, frame graph, time |
-| `mua-assets` | L2 | Load, reference-count, hot-reload, dependency resolution; virtual filesystem |
-| `mua-compute` | L3 | Compute device abstraction over CUDA and RHI-compute |
+| Crate | Layer | Status | What |
+|-------|-------|--------|------|
+| `mua-math` | L2 | **working** | Vectors, quaternions, matrices, and `Affine3` — a 64-byte, one-cache-line transform |
+| `mua-mem` | L2 | **working** | `Arena` bump allocator; `HandleTable` with generational handles |
+| `mua-core` | L2 | **working** | Archetype ECS, `JobPool` parallel-for, fixed-timestep `Time` |
+| `mua-procgen` | L2 | **working** | Deterministic PRNG, coherent noise, mesh generation |
+| `mua-assets` | L2 | planned | Load, reference-count, hot-reload, virtual filesystem |
+| `mua-compute` | L3 | planned | Compute device abstraction over CUDA and RHI-compute |
 
 ## The four invariants this repository exists to uphold
 
@@ -54,22 +55,42 @@ that up.
 
 ## Status
 
-**Scaffold. No code yet.** This README describes the design, which is recorded
-in [`docs`](https://github.com/MUAEngine/docs/blob/main/README.md); the implementation begins with the
-[`2027.01` milestone](https://github.com/MUAEngine/docs/blob/main/analysis/08-roadmap.md) — arena allocator, SIMD math,
-generational handle table, minimal archetype ECS, and the job pool, measured by
-`bench-ecs` and `bench-jobs`.
+**141 tests, zero clippy warnings, `make ci` passing.**
 
-Stating this plainly rather than aspirationally is a
-[documentation standard](https://github.com/MUAEngine/docs/blob/main/design/documentation-standards.md): an
-aspirational README is a lie with a build badge.
+Working: math with compile-time size assertions, arena allocation, generational
+handles, archetype entity storage with swap-remove, parallel-for over columns,
+fixed-timestep accumulation, and deterministic procedural generation.
+
+Not yet written: deferred structural change via command buffers, a real
+work-stealing scheduler with dependency edges, the asset system, and the
+compute abstraction.
+
+### Measured, not claimed
+
+From [`samples/spin`](https://github.com/MUAEngine/samples/tree/main/examples/spin),
+1 M entities on a 16-core machine:
+
+| | |
+|---|---|
+| Spawn, batched | 109 ns/entity |
+| Transform + rotate, single thread | 19.7 ms/tick |
+| Transform + rotate, 15 workers | 5.4 ms/tick (3.59× speedup) |
+
+**The single-threaded path misses the 4 ms simulation budget by 4.9×.** That is
+recorded in the
+[performance model](https://github.com/MUAEngine/docs/blob/main/analysis/06-performance-model.md#first-measurements--2026-12-27)
+and the budget has deliberately **not** been relaxed to match it.
 
 ## `unsafe` policy
 
 `unsafe` is permitted in this repository only in allocator implementations and
 SIMD intrinsic wrappers. Every block carries a `// SAFETY:` comment stating the
-invariant that makes it sound. The audited module list will be maintained here
-as code lands. See [coding standards](https://github.com/MUAEngine/docs/blob/main/design/coding-standards.md).
+invariant that makes it sound.
+
+Current audited list — **one** block, in
+[`mua-mem/src/arena.rs`](crates/mua-mem/src/arena.rs), where the arena hands out
+a typed slice over its own byte buffer. Every other crate here is
+`unsafe`-free. See [coding standards](https://github.com/MUAEngine/docs/blob/main/design/coding-standards.md).
 
 ## Documentation
 
