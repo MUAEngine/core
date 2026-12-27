@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-core"
+description  = "MUA Engine — archetype ECS, job scheduling and frame timing"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-math = { path = "../mua-math" }
+mua-mem  = { path = "../mua-mem" }
+
+[lints]
+workspace = true
