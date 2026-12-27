@@ -26,6 +26,7 @@ nothing above. See the [architecture overview](https://github.com/MUAEngine/docs
 | `mua-procgen` | L2 | **working** | Deterministic PRNG, coherent noise, mesh generation |
 | `mua-vfs` | L1 | **working** | Mountable sources in one path space, with paths that cannot escape a mount |
 | `mua-asset` | L2 | **working** | Reference-counted handles, dependency tracking, hot reload |
+| `mua-profile` | L2 | **working** | Scopes, counters, frame percentiles, Chrome-trace export |
 | `mua-compute` | L3 | **working** | Compute device abstraction, CPU reference backend |
 
 ## Assets: `mua-vfs` and `mua-asset`
@@ -70,6 +71,36 @@ for change in meshes.reload_changed(&vfs, &GltfLoader) {
     }
 }
 ```
+
+## Measurement: `mua-profile`
+
+Built before it was needed, on purpose. Retrofitting a profiler into a grown
+engine means instrumenting a hundred call sites at the moment you can least
+afford the churn — and until then every performance question is answered with an
+opinion.
+
+```rust
+let _scope = profile::scope("physics.step");      // ends when dropped
+profile::counter("render.draw_calls").add(12);    // registered once, then lock-free
+let report = profile::end_frame();
+println!("{}", report.summary(10));
+profile::write_chrome_trace("trace.json")?;       // chrome://tracing, Perfetto
+```
+
+| Decision | Why |
+|----------|-----|
+| Every timing keeps a **histogram**, not a mean | A mean of 14 ms sounds fine and can contain a 60 ms stall every second. **The 1% low is the number a player feels**, and you cannot recover a percentile from a mean |
+| Log-spaced buckets, 1.3 KB fixed | Keeping samples is exact and unbounded; a reservoir is bounded and non-deterministic. Buckets are bounded, deterministic, and wrong by a *known* fraction of the value |
+| A percentile returns the bucket's **upper** edge | A budget check should fail on the pessimistic reading, not pass on the optimistic one |
+| Hot-path writes are **thread-local**; merged once at `end_frame` | Nothing takes a lock while a frame is running |
+| Names are `&'static str` | A profiler that accepts `String` invites `format!` on the hot path, where the formatting costs more than the thing being measured |
+| Counters report the **per-frame delta** | A lifetime total grows forever and says nothing about this frame |
+| Trace events are **dropped and counted** when the ring fills | A profiler that allocates mid-frame causes the stall it is measuring |
+| Off by default; one relaxed atomic load when off | A shipped build pays for it once per scope and nothing else |
+
+Writing the multi-threaded test taught the obvious thing the hard way: the
+guard records **on drop**, so a worker that ends its frame while its scope is
+still open loses the measurement. The test says so now.
 
 ## The four invariants this repository exists to uphold
 

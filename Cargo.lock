@@ -64,6 +64,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mua-profile"
+version = "2027.1.0"
+
+[[package]]
 name = "mua-vfs"
 version = "2027.1.0"
 
