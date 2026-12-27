@@ -356,8 +356,14 @@ impl FrameGraph {
                         });
                     }
                     producer.insert(res, pid);
+                    // The producer goes first in the chain whatever order it
+                    // was declared in: a pass that creates a resource's
+                    // contents must run before one that modifies them, and a
+                    // caller is free to declare the consumer first.
+                    writers.entry(res).or_default().insert(0, pid);
+                } else {
+                    writers.entry(res).or_default().push(pid);
                 }
-                writers.entry(res).or_default().push(pid);
             }
         }
 
@@ -407,13 +413,15 @@ impl FrameGraph {
                 // Depend on the writer immediately before this pass in the
                 // resource's chain, not merely the last one overall.
                 if let Some(chain) = writers.get(&res) {
-                    if let Some(pos) = chain.iter().position(|&w| w == p) {
-                        if pos > 0 {
-                            stack.push(chain[pos - 1]);
-                        }
-                    } else if let Some(&last) = chain.last() {
-                        if last != p {
-                            stack.push(last);
+                    match chain.iter().position(|&w| w == p) {
+                        Some(0) => {}
+                        Some(pos) => stack.push(chain[pos - 1]),
+                        None => {
+                            if let Some(&last) = chain.last() {
+                                if last != p {
+                                    stack.push(last);
+                                }
+                            }
                         }
                     }
                 }
@@ -447,6 +455,7 @@ impl FrameGraph {
     }
 
     /// Kahn's algorithm over the surviving passes.
+    #[allow(clippy::too_many_lines)]
     fn topological_order(
         passes: &[PassNode],
         writer: &HashMap<ResourceId, PassId>,
@@ -465,8 +474,22 @@ impl FrameGraph {
                 if !access.reads() {
                     continue;
                 }
-                let Some(&producer) = writer.get(&res) else { continue };
-                let p = producer.index() as usize;
+                // A pass inside the resource's writer chain is already ordered
+                // by the chain edges below. Pointing it at the LAST writer
+                // instead would make it depend on a pass that runs after it,
+                // which the cycle check correctly reports as a cycle.
+                let depends_on = match writers.get(&res) {
+                    Some(chain) => match chain.iter().position(|&w| w.index() as usize == i) {
+                        Some(0) => continue,
+                        Some(pos) => chain[pos - 1],
+                        None => match writer.get(&res) {
+                            Some(&w) => w,
+                            None => continue,
+                        },
+                    },
+                    None => continue,
+                };
+                let p = depends_on.index() as usize;
                 if p == i || !needed[p] {
                     continue;
                 }
@@ -805,6 +828,40 @@ mod tests {
 
         let c = fg.compile(&[buf]).unwrap();
         assert_eq!(c.order(), &[init, acc], "read-modify-write orders after the producer");
+    }
+
+    #[test]
+    fn the_producer_runs_first_even_when_declared_last() {
+        // A caller may declare the consumer first. The producer of a
+        // resource's contents must still run before anything that modifies
+        // them.
+        let mut fg = FrameGraph::new();
+        let target = fg.create("target", tex(8, 8));
+        let modify = fg.add_pass("modify").read_writes(target).build();
+        let produce = fg.add_pass("produce").writes(target).build();
+
+        let c = fg.compile(&[target]).unwrap();
+        assert_eq!(c.order(), &[produce, modify], "the producer must come first");
+    }
+
+    #[test]
+    fn several_read_write_passes_chain_without_a_cycle() {
+        // Each reads what the previous wrote. Pointing every reader at the
+        // LAST writer would make them depend on passes that run after them.
+        let mut fg = FrameGraph::new();
+        let color = fg.create("color", tex(8, 8));
+        let depth = fg.create("depth", tex(8, 8));
+
+        let c0 = fg.add_pass("clear-color").writes(color).build();
+        let c1 = fg.add_pass("clear-depth").writes(depth).build();
+        let near = fg.add_pass("near").read_writes(color).read_writes(depth).build();
+        let far = fg.add_pass("far").read_writes(color).read_writes(depth).build();
+
+        let compiled = fg.compile(&[color]).expect("this is not a cycle");
+        let pos = |p| compiled.order().iter().position(|&x| x == p).unwrap();
+        assert!(pos(c0) < pos(near));
+        assert!(pos(c1) < pos(near));
+        assert!(pos(near) < pos(far), "read-modify-write chains in declaration order");
     }
 
     #[test]
