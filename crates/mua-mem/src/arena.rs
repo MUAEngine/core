@@ -216,14 +216,14 @@ mod tests {
 
     #[test]
     fn allocations_are_correctly_aligned() {
+        #[repr(C, align(16))]
+        #[derive(Clone, Copy, Default)]
+        struct Aligned16([f32; 4]);
+
         let mut a = Arena::with_capacity(4096);
         // Force a misaligned head, then allocate something with 16-byte alignment.
         let _ = a.alloc_slice::<u8>(1).unwrap();
         assert_eq!(a.used(), 1);
-
-        #[repr(C, align(16))]
-        #[derive(Clone, Copy, Default)]
-        struct Aligned16([f32; 4]);
 
         let s = a.alloc_slice::<Aligned16>(2).unwrap();
         let addr = s.as_ptr() as usize;

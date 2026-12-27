@@ -235,6 +235,11 @@ impl<T> HandleTable<T> {
     }
 
     /// Removes every entry, invalidating all handles.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the table somehow holds more than `u32::MAX` slots, which
+    /// [`HandleTable::insert`] prevents.
     pub fn clear(&mut self) {
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if slot.value.take().is_some() && slot.generation != u32::MAX {
@@ -327,7 +332,7 @@ mod tests {
     fn out_of_range_handle_resolves_to_none() {
         let mut t: HandleTable<u32> = HandleTable::new();
         let _ = t.insert(1);
-        let bogus = Handle::<u32>::from_bits(((0_u64) << 32) | 9999);
+        let bogus = Handle::<u32>::from_bits(9999); // index 9999, generation 0
         assert_eq!(t.get(bogus), None);
     }
 
