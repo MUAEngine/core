@@ -581,6 +581,40 @@ impl World {
         self.archetypes.get_mut(archetype)?.column_mut::<T>().map(Vec::as_mut_slice)
     }
 
+    /// Borrows `A`'s column mutably and `B`'s immutably for one archetype.
+    ///
+    /// This is what a **parallel** system needs: two contiguous slices that can
+    /// be split across workers without copying either. Returns `None` when the
+    /// archetype lacks a column, or when `A` and `B` are the same type.
+    ///
+    /// ```
+    /// # use mua_core::{Component, JobPool, World};
+    /// # #[derive(Clone, Copy, Default)] struct Pos(f32);
+    /// # #[derive(Clone, Copy, Default)] struct Vel(f32);
+    /// # impl Component for Pos {}
+    /// # impl Component for Vel {}
+    /// let mut world = World::new();
+    /// world.spawn_batch(1000, |i| (Pos(0.0), Vel(i as f32)));
+    /// let pool = JobPool::new(4);
+    ///
+    /// for a in world.archetypes_with::<Pos>() {
+    ///     let Some((pos, vel)) = world.archetype_pair_mut::<Pos, Vel>(a) else { continue };
+    ///     pool.parallel_for_mut_indexed(pos, 256, |start, chunk| {
+    ///         for (i, p) in chunk.iter_mut().enumerate() {
+    ///             p.0 += vel[start + i].0;
+    ///         }
+    ///     });
+    /// }
+    /// ```
+    pub fn archetype_pair_mut<A: Component, B: Component>(
+        &mut self,
+        archetype: usize,
+    ) -> Option<(&mut [A], &[B])> {
+        let a = self.archetypes.get_mut(archetype)?;
+        let (write, read) = a.columns.pair_mut::<A, B>()?;
+        Some((write.as_mut_slice(), read.as_slice()))
+    }
+
     /// Indices of archetypes containing `T`.
     #[must_use]
     pub fn archetypes_with<T: Component>(&self) -> Vec<usize> {
@@ -832,6 +866,37 @@ mod tests {
         w.spawn((Health(1),));
         assert!(!w.contains(Entity::from_bits(5000)));
         assert_eq!(w.get::<Health>(Entity::from_bits(5000)), None);
+    }
+
+    #[test]
+    fn archetype_pair_borrows_both_columns_without_copying() {
+        let mut w = World::new();
+        w.spawn_batch(1000, |i| {
+            let f = i as f32;
+            (Position { x: 0.0, y: 0.0 }, Velocity { x: f, y: -f })
+        });
+        let a = w.archetypes_with::<Position>()[0];
+        let (pos, vel) = w.archetype_pair_mut::<Position, Velocity>(a).unwrap();
+        assert_eq!(pos.len(), 1000);
+        assert_eq!(vel.len(), 1000);
+        for (p, v) in pos.iter_mut().zip(vel.iter()) {
+            p.x = v.x;
+        }
+        let collected = w.collect::<Position>();
+        assert!((collected[999].x - 999.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn archetype_pair_refuses_aliasing_and_missing_columns() {
+        let mut w = World::new();
+        w.spawn_batch(10, |_| (Position::default(), Velocity::default()));
+        let a = w.archetypes_with::<Position>()[0];
+        assert!(
+            w.archetype_pair_mut::<Position, Position>(a).is_none(),
+            "aliasing must be refused"
+        );
+        assert!(w.archetype_pair_mut::<Position, Health>(a).is_none(), "missing column");
+        assert!(w.archetype_pair_mut::<Position, Velocity>(99).is_none(), "bad archetype index");
     }
 
     #[test]
