@@ -10,5 +10,9 @@ authors.workspace      = true
 license.workspace      = true
 repository.workspace   = true
 
+[[bench]]
+name    = "ops"
+harness = false
+
 [lints]
 workspace = true
