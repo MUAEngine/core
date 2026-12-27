@@ -186,6 +186,106 @@ impl Mat4 {
         self.mul_vec4(v.extend(0.0)).truncate()
     }
 
+    /// Inverse, or `None` when the matrix is singular.
+    ///
+    /// `None` rather than a `NaN`-filled matrix: a singular transform means
+    /// something upstream collapsed an axis, and propagating `NaN` into a
+    /// camera turns one mistake into a frame of nothing with no clue where it
+    /// started.
+    ///
+    /// By cofactor expansion. A general 4×4 inverse is ~110 operations and is
+    /// not on any hot path — it is called once per camera per frame, not per
+    /// vertex. [`Mat4::inverse_affine`] is the fast one for transforms that are
+    /// known not to project.
+    #[must_use]
+    #[allow(clippy::many_single_char_names)]
+    pub fn inverse(&self) -> Option<Self> {
+        let m = self.to_cols_array();
+        // Named by column-major index, so m[c * 4 + r].
+        let (m0, m1, m2, m3) = (m[0], m[1], m[2], m[3]);
+        let (m4, m5, m6, m7) = (m[4], m[5], m[6], m[7]);
+        let (m8, m9, m10, m11) = (m[8], m[9], m[10], m[11]);
+        let (m12, m13, m14, m15) = (m[12], m[13], m[14], m[15]);
+
+        // 2×2 determinants of the bottom two rows, reused across the cofactors.
+        let s0 = m0 * m5 - m4 * m1;
+        let s1 = m0 * m6 - m4 * m2;
+        let s2 = m0 * m7 - m4 * m3;
+        let s3 = m1 * m6 - m5 * m2;
+        let s4 = m1 * m7 - m5 * m3;
+        let s5 = m2 * m7 - m6 * m3;
+
+        let c5 = m10 * m15 - m14 * m11;
+        let c4 = m9 * m15 - m13 * m11;
+        let c3 = m9 * m14 - m13 * m10;
+        let c2 = m8 * m15 - m12 * m11;
+        let c1 = m8 * m14 - m12 * m10;
+        let c0 = m8 * m13 - m12 * m9;
+
+        let det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+        if det.abs() < 1.0e-20 {
+            return None;
+        }
+        let inv = 1.0 / det;
+
+        Some(Self::from_cols(
+            Vec4::new(
+                (m5 * c5 - m6 * c4 + m7 * c3) * inv,
+                (-m1 * c5 + m2 * c4 - m3 * c3) * inv,
+                (m13 * s5 - m14 * s4 + m15 * s3) * inv,
+                (-m9 * s5 + m10 * s4 - m11 * s3) * inv,
+            ),
+            Vec4::new(
+                (-m4 * c5 + m6 * c2 - m7 * c1) * inv,
+                (m0 * c5 - m2 * c2 + m3 * c1) * inv,
+                (-m12 * s5 + m14 * s2 - m15 * s1) * inv,
+                (m8 * s5 - m10 * s2 + m11 * s1) * inv,
+            ),
+            Vec4::new(
+                (m4 * c4 - m5 * c2 + m7 * c0) * inv,
+                (-m0 * c4 + m1 * c2 - m3 * c0) * inv,
+                (m12 * s4 - m13 * s2 + m15 * s0) * inv,
+                (-m8 * s4 + m9 * s2 - m11 * s0) * inv,
+            ),
+            Vec4::new(
+                (-m4 * c3 + m5 * c1 - m6 * c0) * inv,
+                (m0 * c3 - m1 * c1 + m2 * c0) * inv,
+                (-m12 * s3 + m13 * s1 - m14 * s0) * inv,
+                (m8 * s3 - m9 * s1 + m10 * s0) * inv,
+            ),
+        ))
+    }
+
+    /// Inverse of a matrix known to be affine — rotation, scale and
+    /// translation, with no projection.
+    ///
+    /// Roughly a third of the work of [`Mat4::inverse`], because the bottom row
+    /// is assumed to be `(0, 0, 0, 1)` and the 3×3 part is inverted directly.
+    /// **Wrong, silently, for a projection matrix**, which is why it is a
+    /// separate method rather than an optimization inside `inverse`.
+    #[must_use]
+    pub fn inverse_affine(&self) -> Option<Self> {
+        let c = &self.cols;
+        let (a, b, d) = (c[0].truncate(), c[1].truncate(), c[2].truncate());
+        let det = a.dot(b.cross(d));
+        if det.abs() < 1.0e-20 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        // Rows of the inverse 3×3 are the cross products of the other two
+        // columns, scaled by the determinant.
+        let r0 = b.cross(d) * inv;
+        let r1 = d.cross(a) * inv;
+        let r2 = a.cross(b) * inv;
+        let t = c[3].truncate();
+        Some(Self::from_cols(
+            Vec4::new(r0.x, r1.x, r2.x, 0.0),
+            Vec4::new(r0.y, r1.y, r2.y, 0.0),
+            Vec4::new(r0.z, r1.z, r2.z, 0.0),
+            Vec4::new(-r0.dot(t), -r1.dot(t), -r2.dot(t), 1.0),
+        ))
+    }
+
     /// Transposed copy.
     #[inline]
     #[must_use]
@@ -304,5 +404,66 @@ mod tests {
         assert!(t.mul_mat4(&r).transform_point3(Vec3::X).approx_eq(Vec3::new(1.0, 1.0, 0.0)));
         // r * t: translate, then rotate.
         assert!(r.mul_mat4(&t).transform_point3(Vec3::ZERO).approx_eq(Vec3::new(0.0, 1.0, 0.0)));
+    }
+    #[test]
+    fn the_inverse_undoes_the_matrix() {
+        for m in [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::new(3.0, -4.0, 5.0)),
+            Mat4::from_scale(Vec3::new(2.0, 0.5, 4.0)),
+            Mat4::from_quat(Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0).normalize(), 1.1)),
+            Mat4::look_at_rh(Vec3::new(4.0, 5.0, 6.0), Vec3::ZERO, Vec3::Y),
+            Mat4::perspective_rh(std::f32::consts::FRAC_PI_3, 1.6, 0.1, 500.0),
+            Mat4::orthographic_rh(-10.0, 10.0, -5.0, 5.0, 0.0, 100.0),
+        ] {
+            let inverse = m.inverse().expect("invertible");
+            let product = m.mul_mat4(&inverse);
+            for (i, v) in product.to_cols_array().iter().enumerate() {
+                let expected = if i % 5 == 0 { 1.0 } else { 0.0 };
+                assert!((v - expected).abs() < 1.0e-3, "element {i} is {v}, expected {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_singular_matrix_has_no_inverse() {
+        // None rather than a NaN-filled matrix: propagating NaN into a camera
+        // turns one mistake into a frame of nothing with no clue where it
+        // started.
+        assert!(Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0)).inverse().is_none());
+        assert!(Mat4::ZERO.inverse().is_none());
+        assert!(Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0)).inverse_affine().is_none());
+    }
+
+    #[test]
+    fn the_affine_inverse_agrees_with_the_general_one() {
+        // It is a third of the work and must give the same answer, or it is
+        // just a different answer that is faster to get.
+        for m in [
+            Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(2.0, 3.0, 0.5),
+                Quat::from_axis_angle(Vec3::Y, 0.7),
+                Vec3::new(-1.0, 4.0, 2.0),
+            ),
+            Mat4::look_at_rh(Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        ] {
+            let general = m.inverse().expect("invertible");
+            let affine = m.inverse_affine().expect("invertible");
+            assert!(general.approx_eq(&affine), "{general:?} against {affine:?}");
+        }
+    }
+
+    #[test]
+    fn the_affine_inverse_round_trips_a_point() {
+        let m = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 2.0, 2.0),
+            Quat::from_axis_angle(Vec3::Z, 0.4),
+            Vec3::new(5.0, -3.0, 1.0),
+        );
+        let inverse = m.inverse_affine().expect("invertible");
+        let p = Vec3::new(1.5, -2.0, 0.25);
+        let back = inverse.transform_point3(m.transform_point3(p));
+        assert!((back - p).length() < 1.0e-4, "{back:?} against {p:?}");
     }
 }
