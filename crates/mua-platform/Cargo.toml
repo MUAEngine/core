@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-platform"
+description  = "MUA Engine — window, input and platform services"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+libloading = "0.8"
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+missing_docs     = "deny"
+# Platform APIs are C. Every unsafe block carries a SAFETY comment.
+unsafe_code      = "allow"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions  = "allow"
+must_use_candidate       = "allow"
+many_single_char_names   = "allow"
+similar_names            = "allow"
+cast_precision_loss      = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss           = "allow"
