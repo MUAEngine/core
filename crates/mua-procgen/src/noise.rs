@@ -361,7 +361,7 @@ mod tests {
     fn chunked_sampling_matches_whole_field_sampling() {
         // The property that makes chunked world generation possible: sampling a
         // region in pieces must equal sampling it all at once.
-        let fbm = Fbm::new(0xC0FFEE).octaves(4).frequency(0.1);
+        let fbm = Fbm::new(0x00C0_FFEE).octaves(4).frequency(0.1);
 
         let whole: Vec<f32> = (0..64)
             .flat_map(|y| (0..64).map(move |x| (x, y)))
