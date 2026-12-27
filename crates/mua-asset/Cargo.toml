@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-asset"
+description  = "MUA Engine — asset storage, reference counting, dependencies and hot reload"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-vfs = { path = "../mua-vfs" }
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "2"
-members  = ["crates/mua-math", "crates/mua-mem", "crates/mua-core", "crates/mua-procgen", "crates/mua-platform", "crates/mua-compute"]
+members  = ["crates/mua-math", "crates/mua-mem", "crates/mua-core", "crates/mua-procgen", "crates/mua-platform", "crates/mua-compute", "crates/mua-vfs", "crates/mua-asset"]
 
 [workspace.package]
 version      = "2027.1.0"

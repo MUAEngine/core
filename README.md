@@ -24,8 +24,52 @@ nothing above. See the [architecture overview](https://github.com/MUAEngine/docs
 | `mua-mem` | L2 | **working** | `Arena` bump allocator; `HandleTable` with generational handles |
 | `mua-core` | L2 | **working** | Archetype ECS, `JobPool` parallel-for, fixed-timestep `Time` |
 | `mua-procgen` | L2 | **working** | Deterministic PRNG, coherent noise, mesh generation |
-| `mua-assets` | L2 | planned | Load, reference-count, hot-reload, virtual filesystem |
-| `mua-compute` | L3 | planned | Compute device abstraction over CUDA and RHI-compute |
+| `mua-vfs` | L1 | **working** | Mountable sources in one path space, with paths that cannot escape a mount |
+| `mua-asset` | L2 | **working** | Reference-counted handles, dependency tracking, hot reload |
+| `mua-compute` | L3 | **working** | Compute device abstraction, CPU reference backend |
+
+## Assets: `mua-vfs` and `mua-asset`
+
+Importing a file is [`assets`](https://github.com/MUAEngine/assets)' job —
+formats change on somebody else's schedule, so they live outside the core.
+These two crates are what happens afterwards.
+
+**`mua-vfs`** gives several sources one path space. Mounts are searched in
+**reverse** registration order, so the most recent wins: mount the base
+content, mount a patch or a mod on top, and a file in both resolves to the
+override. First-mount-wins would make an override impossible without
+unmounting.
+
+Its paths are not filesystem paths. `..` is **rejected rather than resolved**,
+absolute paths and drive letters are refused, and after joining, the resolved
+path is checked to still be inside the mount — which is what stops a symbolic
+link leading out of it. This is not tidiness: a game that loads a path from a
+save file, a level, a mod manifest or a network message is one `../../` away
+from reading whatever the process can read. There is a test with a real
+symlink.
+
+**`mua-asset`** stores what the loaders produce:
+
+| Decision | Why |
+|----------|-----|
+| One `Assets<T>` per type, no type-erased registry | A mesh store holds meshes, so the type is known at compile time — [ADR-0009](https://github.com/MUAEngine/docs/blob/main/adr/0009-compile-time-polymorphism.md)'s own test. Erasure buys a prettier call at the cost of a downcast on every access |
+| `Handle<T>` is reference-counted; `WeakHandle<T>` is `Copy` | A component wants a `Copy` field, not an ownership claim. The level owns the asset, not each entity that draws it |
+| Dropping the last handle does **not** free the asset | `collect()` does, when called. Otherwise the frame where one level unloads before the next loads becomes a reload of everything they share |
+| A failed reload **keeps the old asset** | Saving a broken file must not make the thing vanish from the running game, which is exactly when hot reload would be least welcome. The error is reported and the next save is tried |
+| Reloading follows dependencies | A model whose texture changed has not changed itself; reloading only the texture would leave the model holding the old one |
+| Stamps are modification time **and** size | A file written twice inside one filesystem timestamp tick is routine, and its size usually differs |
+| Results come back in path order | Hash iteration order is unspecified, and anything built from the list must be reproducible (NFR-06) |
+
+```rust
+let handle = meshes.load(&vfs, &GltfLoader, "models/car.gltf")?;
+// ... later, once a frame or on a timer:
+for change in meshes.reload_changed(&vfs, &GltfLoader) {
+    match change.error {
+        None => log::info!("reloaded {} ({} changed)", change.path, change.trigger),
+        Some(e) => log::warn!("{} still broken: {e}", change.path),
+    }
+}
+```
 
 ## The four invariants this repository exists to uphold
 

@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mua-asset"
+version = "2027.1.0"
+dependencies = [
+ "mua-vfs",
+]
+
+[[package]]
 name = "mua-compute"
 version = "2027.1.0"
 dependencies = [
@@ -55,6 +62,10 @@ version = "2027.1.0"
 dependencies = [
  "mua-math",
 ]
+
+[[package]]
+name = "mua-vfs"
+version = "2027.1.0"
 
 [[package]]
 name = "windows-link"
