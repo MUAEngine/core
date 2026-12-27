@@ -46,7 +46,7 @@ fn main() {
     let t_axis_angle = bench("Quat::from_axis_angle", 2_000_000, || {
         black_box(Quat::from_axis_angle(black_box(axis), black_box(angle)));
     });
-    let t_mat_from_quat = bench("Mat4::from_quat", 2_000_000, || {
+    let _t_mat_from_quat = bench("Mat4::from_quat", 2_000_000, || {
         black_box(Mat4::from_quat(black_box(q)));
     });
     let t_aff_from_quat = bench("Affine3::from_quat", 2_000_000, || {
