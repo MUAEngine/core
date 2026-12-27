@@ -19,6 +19,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mua-compute"
+version = "2027.1.0"
+dependencies = [
+ "mua-core",
+ "mua-math",
+]
+
+[[package]]
 name = "mua-core"
 version = "2027.1.0"
 dependencies = [

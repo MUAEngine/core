@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Maifee Ul Asad
+[package]
+name         = "mua-compute"
+description  = "MUA Engine — compute device abstraction with a CPU reference backend"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+
+[dependencies]
+mua-math = { path = "../mua-math" }
+mua-core = { path = "../mua-core" }
+
+[lints]
+workspace = true
