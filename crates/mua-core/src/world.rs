@@ -179,8 +179,11 @@ impl ColumnSet {
         // Split so the two indices land in different halves, which is how the
         // borrow checker is convinced they are disjoint.
         let (first, second) = self.cols.split_at_mut(ia.max(ib));
-        let (a_col, b_col): (&mut Box<dyn Column>, &Box<dyn Column>) =
-            if ia < ib { (&mut first[ia], &second[0]) } else { (&mut second[0], &first[ib]) };
+        let (a_col, b_col): (&mut dyn Column, &dyn Column) = if ia < ib {
+            (first[ia].as_mut(), second[0].as_ref())
+        } else {
+            (second[0].as_mut(), first[ib].as_ref())
+        };
 
         let a = a_col.as_any_mut().downcast_mut::<TypedColumn<A>>()?;
         let b = b_col.as_any().downcast_ref::<TypedColumn<B>>()?;
@@ -190,7 +193,9 @@ impl ColumnSet {
 
 impl std::fmt::Debug for ColumnSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ColumnSet").field("component_types", &self.ids.len()).finish()
+        f.debug_struct("ColumnSet")
+            .field("component_types", &self.ids.len())
+            .finish_non_exhaustive()
     }
 }
 
