@@ -152,6 +152,69 @@ impl JobPool {
         });
     }
 
+    /// Runs `f` over mutable chunks of `data`, passing each chunk's starting
+    /// index within the whole slice.
+    ///
+    /// Necessary whenever a system must correlate one column with another — the
+    /// common case in an ECS, where a chunk of transforms has to find the
+    /// matching velocities. Without the offset a caller cannot do that, and
+    /// `parallel_for_mut` alone is only useful for element-local work.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use mua_core::JobPool;
+    ///
+    /// let pool = JobPool::new(4);
+    /// let src: Vec<u32> = (0..1000).collect();
+    /// let mut dst = vec![0_u32; 1000];
+    ///
+    /// pool.parallel_for_mut_indexed(&mut dst, 64, |start, chunk| {
+    ///     for (i, v) in chunk.iter_mut().enumerate() {
+    ///         *v = src[start + i] * 2;        // correlate with another column
+    ///     }
+    /// });
+    ///
+    /// assert_eq!(dst[500], 1000);
+    /// ```
+    pub fn parallel_for_mut_indexed<T, F>(&self, data: &mut [T], chunk_size: usize, f: F)
+    where
+        T: Send,
+        F: Fn(usize, &mut [T]) + Sync,
+    {
+        self.stats.dispatches.fetch_add(1, Ordering::Relaxed);
+        if data.is_empty() {
+            return;
+        }
+        let chunk_size = chunk_size.max(1);
+
+        if self.workers == 1 || data.len() <= chunk_size {
+            self.stats.chunks.fetch_add(1, Ordering::Relaxed);
+            self.stats.inline_chunks.fetch_add(1, Ordering::Relaxed);
+            f(0, data);
+            return;
+        }
+
+        // Pair each chunk with its start index before splitting across threads,
+        // because `chunks_mut` does not preserve position information.
+        let mut chunks: Vec<(usize, &mut [T])> =
+            data.chunks_mut(chunk_size).enumerate().map(|(i, c)| (i * chunk_size, c)).collect();
+        let n = chunks.len();
+        self.stats.chunks.fetch_add(n as u64, Ordering::Relaxed);
+
+        let f = &f;
+        let per_thread = n.div_ceil(self.workers).max(1);
+        std::thread::scope(|scope| {
+            for group in chunks.chunks_mut(per_thread) {
+                scope.spawn(move || {
+                    for (start, chunk) in group.iter_mut() {
+                        f(*start, chunk);
+                    }
+                });
+            }
+        });
+    }
+
     /// Runs `f` over shared chunks of `data`, in parallel.
     pub fn parallel_for<T, F>(&self, data: &[T], chunk_size: usize, f: F)
     where
@@ -345,6 +408,62 @@ mod tests {
     fn worker_count_is_never_zero() {
         assert_eq!(JobPool::new(0).workers(), 1);
         assert!(JobPool::with_available_parallelism().workers() >= 1);
+    }
+
+    #[test]
+    fn indexed_chunks_report_their_true_offset() {
+        let pool = JobPool::new(4);
+        let mut data: Vec<usize> = vec![0; 1000];
+        pool.parallel_for_mut_indexed(&mut data, 64, |start, chunk| {
+            for (i, v) in chunk.iter_mut().enumerate() {
+                *v = start + i;
+            }
+        });
+        // Every element should hold its own global index.
+        for (i, &v) in data.iter().enumerate() {
+            assert_eq!(v, i, "element {i} received offset {v}");
+        }
+    }
+
+    #[test]
+    fn indexed_correlates_two_columns_correctly() {
+        let pool = JobPool::new(6);
+        let src: Vec<u64> = (0..5000).map(|i: u64| i.wrapping_mul(7)).collect();
+        let mut dst = vec![0_u64; 5000];
+        pool.parallel_for_mut_indexed(&mut dst, 128, |start, chunk| {
+            for (i, v) in chunk.iter_mut().enumerate() {
+                *v = src[start + i] + 1;
+            }
+        });
+        let expected: Vec<u64> = src.iter().map(|v| v + 1).collect();
+        assert_eq!(dst, expected);
+    }
+
+    #[test]
+    fn indexed_handles_inline_and_empty_paths() {
+        let pool = JobPool::new(8);
+        let mut small = vec![9_usize; 4];
+        pool.parallel_for_mut_indexed(&mut small, 64, |start, chunk| {
+            assert_eq!(start, 0, "the inline path must report offset 0");
+            chunk.fill(start);
+        });
+        assert_eq!(small, vec![0, 0, 0, 0]);
+
+        let mut empty: Vec<usize> = Vec::new();
+        pool.parallel_for_mut_indexed(&mut empty, 8, |_, _| panic!("must not run on empty input"));
+    }
+
+    #[test]
+    fn indexed_covers_an_uneven_tail() {
+        let pool = JobPool::new(3);
+        let mut data = vec![usize::MAX; 1001];
+        pool.parallel_for_mut_indexed(&mut data, 7, |start, chunk| {
+            for (i, v) in chunk.iter_mut().enumerate() {
+                *v = start + i;
+            }
+        });
+        assert_eq!(data.last(), Some(&1000), "the tail chunk got the wrong offset");
+        assert!(data.iter().enumerate().all(|(i, &v)| v == i));
     }
 
     #[test]
