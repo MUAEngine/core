@@ -101,6 +101,85 @@ pub fn ray_through_pixel(
     Some(Ray { origin: near, direction: delta.normalize() })
 }
 
+/// Where a ray crosses a triangle, as a distance along the ray.
+///
+/// Möller–Trumbore, which computes the barycentric coordinates and the
+/// distance together and never builds the plane equation — so a degenerate
+/// triangle falls out as a near-zero determinant instead of a division by a
+/// zero-length normal.
+///
+/// **Double-sided on purpose.** Culling the back face is right for a renderer
+/// and wrong for picking: an editor camera inside a room must still be able to
+/// click its walls, and a light gun pointed at a wrongly-wound mesh should hit
+/// it rather than shoot through it. The caller that wants one-sidedness has
+/// the normal and can check it.
+///
+/// Returns `None` when the ray misses, when it is parallel to the triangle, or
+/// when the hit is behind the ray's origin.
+///
+/// Reference: Möller & Trumbore, *Fast, Minimum Storage Ray/Triangle
+/// Intersection*, Journal of Graphics Tools 2(1), 1997.
+#[must_use]
+pub fn intersect_triangle(ray: Ray, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let edge1 = b - a;
+    let edge2 = c - a;
+    let h = ray.direction.cross(edge2);
+    let determinant = edge1.dot(h);
+
+    // Parallel, or the triangle has no area. Not an epsilon chosen for taste:
+    // below this the divide below amplifies float error past the point where
+    // the answer means anything.
+    if determinant.abs() < 1.0e-9 {
+        return None;
+    }
+    let inverse = 1.0 / determinant;
+
+    let s = ray.origin - a;
+    let u = s.dot(h) * inverse;
+    if !(-1.0e-6..=1.000_001).contains(&u) {
+        return None;
+    }
+
+    let q = s.cross(edge1);
+    let v = ray.direction.dot(q) * inverse;
+    // `u + v > 1` is outside the third edge. The epsilon keeps a ray that hits
+    // exactly on a shared edge from falling between two triangles — a pick that
+    // misses along the seams of an otherwise solid mesh.
+    if v < -1.0e-6 || u + v > 1.000_001 {
+        return None;
+    }
+
+    let t = edge2.dot(q) * inverse;
+    (t >= 0.0).then_some(t)
+}
+
+/// How far along `direction` from `origin` the ray passes closest.
+///
+/// For dragging along an axis: the mouse ray and the axis almost never meet,
+/// so "where on the axis is the mouse" is the closest approach between two
+/// lines rather than an intersection. Returns the parameter along the **line**,
+/// which the caller scales by `direction`.
+///
+/// Returns `None` when the two are parallel — looking straight down an axis,
+/// where every point on it is equally close and a drag has no meaning. A gizmo
+/// should refuse that drag rather than let the handle jump to infinity.
+#[must_use]
+pub fn closest_point_on_line(ray: Ray, origin: Vec3, direction: Vec3) -> Option<f32> {
+    let w = origin - ray.origin;
+    let a = direction.dot(direction);
+    let b = direction.dot(ray.direction);
+    let c = direction.dot(w);
+    let f = ray.direction.dot(w);
+
+    let denominator = a - b * b;
+    // `a` is the axis length squared; a zero-length axis has no parameter
+    // either.
+    if a < 1.0e-12 || denominator.abs() < 1.0e-6 {
+        return None;
+    }
+    Some((b * f - c) / denominator)
+}
+
 /// Unprojects one NDC point through an already-inverted matrix.
 fn unproject(inverse: &Mat4, x: f32, y: f32, z: f32) -> Option<Vec3> {
     let clip = inverse.mul_vec4(crate::Vec4::new(x, y, z, 1.0));
@@ -224,5 +303,116 @@ mod tests {
             b.direction
         );
         assert!((a.origin - b.origin).length() > 1.0, "but the origins differ");
+    }
+    const A: Vec3 = Vec3::new(0.0, 0.0, 0.0);
+    const B: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+    const C: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+
+    fn down_z(x: f32, y: f32) -> Ray {
+        Ray { origin: Vec3::new(x, y, 5.0), direction: Vec3::new(0.0, 0.0, -1.0) }
+    }
+
+    #[test]
+    fn a_ray_through_a_triangle_reports_the_distance() {
+        let t = intersect_triangle(down_z(0.25, 0.25), A, B, C).expect("a hit");
+        assert!((t - 5.0).abs() < 1.0e-5, "{t}");
+    }
+
+    #[test]
+    fn a_ray_beside_the_triangle_misses() {
+        assert!(intersect_triangle(down_z(0.9, 0.9), A, B, C).is_none(), "outside the hypotenuse");
+        assert!(intersect_triangle(down_z(-0.1, 0.5), A, B, C).is_none());
+        assert!(intersect_triangle(down_z(0.5, -0.1), A, B, C).is_none());
+    }
+
+    #[test]
+    fn a_triangle_behind_the_ray_is_not_a_hit() {
+        // Otherwise clicking in an editor selects what is behind the camera.
+        let ray = Ray { origin: Vec3::new(0.25, 0.25, -5.0), direction: Vec3::new(0.0, 0.0, -1.0) };
+        assert!(intersect_triangle(ray, A, B, C).is_none());
+    }
+
+    #[test]
+    fn the_back_face_is_a_hit_too() {
+        // A camera inside a room must still be able to click its walls.
+        let ray = Ray { origin: Vec3::new(0.25, 0.25, -5.0), direction: Vec3::new(0.0, 0.0, 1.0) };
+        let t = intersect_triangle(ray, A, B, C).expect("a hit from behind");
+        assert!((t - 5.0).abs() < 1.0e-5, "{t}");
+    }
+
+    #[test]
+    fn a_ray_parallel_to_the_triangle_is_not_a_hit() {
+        let ray = Ray { origin: Vec3::new(0.25, 0.25, 0.0), direction: Vec3::new(1.0, 0.0, 0.0) };
+        assert!(intersect_triangle(ray, A, B, C).is_none());
+    }
+
+    #[test]
+    fn a_degenerate_triangle_is_not_a_hit_and_not_a_nan() {
+        // Three collinear points have no area; the plane equation a naive
+        // implementation builds would divide by a zero-length normal.
+        let line = intersect_triangle(down_z(0.0, 0.0), A, B, Vec3::new(2.0, 0.0, 0.0));
+        assert!(line.is_none());
+        let point = intersect_triangle(down_z(0.0, 0.0), A, A, A);
+        assert!(point.is_none());
+    }
+
+    #[test]
+    fn two_triangles_sharing_an_edge_have_no_gap_between_them() {
+        // A quad is two triangles. A ray down the shared diagonal must hit at
+        // least one of them, or picking fails along the seams of every mesh
+        // built out of quads.
+        let d = Vec3::new(1.0, 1.0, 0.0);
+        for i in 0..=20 {
+            let s = i as f32 / 20.0;
+            // Walk the diagonal from B to C, which both triangles share.
+            let point = B + (C - B) * s;
+            let ray = down_z(point.x, point.y);
+            let first = intersect_triangle(ray, A, B, C);
+            let second = intersect_triangle(ray, B, d, C);
+            assert!(first.is_some() || second.is_some(), "gap at s={s}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_of_several_triangles_is_the_one_in_front() {
+        // What a pick loop does with the result.
+        let far = intersect_triangle(down_z(0.25, 0.25), A, B, C).expect("hit");
+        let offset = Vec3::new(0.0, 0.0, 2.0);
+        let near = intersect_triangle(down_z(0.25, 0.25), A + offset, B + offset, C + offset)
+            .expect("hit");
+        assert!(near < far, "{near} {far}");
+    }
+
+    #[test]
+    fn dragging_along_an_axis_follows_the_mouse() {
+        // The mouse ray and the axis do not meet; the answer is the closest
+        // approach. Looking down -Z at the X axis, a ray through x = 3 is
+        // closest to the axis at 3.
+        let axis_origin = Vec3::ZERO;
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        let t = closest_point_on_line(down_z(3.0, 0.0), axis_origin, axis).expect("a parameter");
+        assert!((t - 3.0).abs() < 1.0e-5, "{t}");
+
+        // And it is a parameter along the axis vector, not a distance: a
+        // half-length axis gives twice the parameter for the same point.
+        let half = closest_point_on_line(down_z(3.0, 0.0), axis_origin, axis * 0.5).expect("p");
+        assert!((half - 6.0).abs() < 1.0e-5, "{half}");
+    }
+
+    #[test]
+    fn the_axis_origin_is_where_the_parameter_is_zero() {
+        let origin = Vec3::new(2.0, 1.0, 0.0);
+        let t = closest_point_on_line(down_z(2.0, 1.0), origin, Vec3::new(0.0, 1.0, 0.0))
+            .expect("a parameter");
+        assert!(t.abs() < 1.0e-5, "{t}");
+    }
+
+    #[test]
+    fn looking_straight_down_an_axis_refuses_the_drag() {
+        // Every point on the axis is equally close, so the parameter is
+        // meaningless — and an unguarded divide sends the handle to infinity.
+        let ray = Ray { origin: Vec3::new(0.0, 0.0, 5.0), direction: Vec3::new(0.0, 0.0, -1.0) };
+        assert!(closest_point_on_line(ray, Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0)).is_none());
+        assert!(closest_point_on_line(ray, Vec3::ZERO, Vec3::ZERO).is_none(), "a zero-length axis");
     }
 }

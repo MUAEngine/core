@@ -31,7 +31,9 @@ mod vec;
 
 pub use affine::Affine3;
 pub use mat::Mat4;
-pub use pick::{pixel_to_ndc, ray_through_pixel, Ray, Viewport};
+pub use pick::{
+    closest_point_on_line, intersect_triangle, pixel_to_ndc, ray_through_pixel, Ray, Viewport,
+};
 pub use quat::Quat;
 pub use vec::{Vec2, Vec3, Vec4};
 
