@@ -48,7 +48,82 @@ const CLIENT_MESSAGE: c_int = 33;
 #[derive(Clone, Copy)]
 struct XEvent {
     kind: c_int,
-    _pad: [c_long; 24],
+    rest: [c_long; 24],
+}
+
+// ---------------------------------------------------------------------------
+//  Reading X event fields
+// ---------------------------------------------------------------------------
+//
+// An `XEvent` is a union of C structs. Every one of them starts with the same
+// header — `int type; unsigned long serial; Bool send_event; Display *display;
+// Window window;` — and on a 64-bit target each of those occupies one 8-byte
+// slot, because the `int`s are padded. Reading a field therefore means knowing
+// which slot it is in, and whether it is the **low or high half** of that slot:
+// two adjacent `int`s share one slot.
+//
+// Getting this wrong does not crash. It silently returns a neighbouring
+// field — a timestamp read as a coordinate, `x_root` read as a button number —
+// which is why these are pure functions over a slice with tests behind them
+// rather than pointer arithmetic inline in the event loop.
+
+/// Slot holding `x` and `y` in `XMotionEvent` and `XButtonEvent`.
+///
+/// `type`(0) `serial`(1) `send_event`(2) `display`(3) `window`(4) `root`(5)
+/// `subwindow`(6) `time`(7), then `int x, y` share slot 8.
+const SLOT_XY: usize = 8;
+
+/// Slot holding `state` and `button` in `XButtonEvent`.
+///
+/// After `x_root, y_root` in slot 9 come `unsigned int state` and
+/// `unsigned int button`, sharing slot 10.
+const SLOT_STATE_BUTTON: usize = 10;
+
+/// Slot holding `width` and `height` in `XConfigureEvent`.
+///
+/// That struct has `event` and `window` where the others have `window`,
+/// `root` and `subwindow`, so its layout diverges: `type`(0) `serial`(1)
+/// `send_event`(2) `display`(3) `event`(4) `window`(5), `int x, y` in slot 6,
+/// then `int width, height` in slot 7.
+const SLOT_CONFIGURE_SIZE: usize = 7;
+
+/// Slot holding `data.l[0]` in `XClientMessageEvent`.
+///
+/// `type`(0) `serial`(1) `send_event`(2) `display`(3) `window`(4)
+/// `message_type`(5) `format`(6), then the data union begins at slot 7. It is
+/// the field that
+/// carries `WM_DELETE_WINDOW`, so reading it from the wrong slot means the
+/// window's close button does nothing.
+const SLOT_CLIENT_DATA0: usize = 7;
+
+/// The low half of a slot, as a signed `int`.
+const fn low(slot: c_long) -> i32 {
+    slot as i32
+}
+
+/// The high half of a slot, as a signed `int`.
+const fn high(slot: c_long) -> i32 {
+    (slot >> 32) as i32
+}
+
+/// Pointer position from a motion or button event.
+const fn event_xy(slots: &[c_long]) -> (i32, i32) {
+    (low(slots[SLOT_XY]), high(slots[SLOT_XY]))
+}
+
+/// Which button a button event is about.
+const fn event_button(slots: &[c_long]) -> u32 {
+    high(slots[SLOT_STATE_BUTTON]) as u32
+}
+
+/// The first word of a client message's payload.
+const fn client_data0(slots: &[c_long]) -> c_ulong {
+    slots[SLOT_CLIENT_DATA0] as c_ulong
+}
+
+/// The new size from a configure event.
+const fn configure_size(slots: &[c_long]) -> (i32, i32) {
+    (low(slots[SLOT_CONFIGURE_SIZE]), high(slots[SLOT_CONFIGURE_SIZE]))
 }
 
 /// The `libX11` entry points this backend uses.
@@ -229,9 +304,14 @@ impl X11Window {
         // `XPending` bounds the loop, so `XNextEvent` never blocks.
         unsafe {
             while (self.lib.pending)(self.display) > 0 {
-                let mut ev = XEvent { kind: 0, _pad: [0; 24] };
+                let mut ev = XEvent { kind: 0, rest: [0; 24] };
                 (self.lib.next_event)(self.display, std::ptr::addr_of_mut!(ev));
-                let raw = std::ptr::addr_of!(ev).cast::<c_long>();
+                // The union as slots. 25 of them: the `kind` field plus the
+                // padding, which is how `XEvent` is declared above.
+                let slots = std::slice::from_raw_parts(
+                    std::ptr::addr_of!(ev).cast::<c_long>(),
+                    1 + ev.rest.len(),
+                );
 
                 match ev.kind {
                     KEY_PRESS | KEY_RELEASE => {
@@ -244,8 +324,7 @@ impl X11Window {
                         });
                     }
                     BUTTON_PRESS | BUTTON_RELEASE => {
-                        // XButtonEvent::button is the 10th long.
-                        let button = *raw.add(9) as u32;
+                        let button = event_button(slots);
                         match button {
                             4 | 5 if ev.kind == BUTTON_PRESS => {
                                 let delta = if button == 4 { 1.0 } else { -1.0 };
@@ -268,17 +347,15 @@ impl X11Window {
                         }
                     }
                     MOTION_NOTIFY => {
-                        // XMotionEvent::x and ::y are the 8th and 9th longs.
-                        let x = *raw.add(7) as i32;
-                        let y = *raw.add(8) as i32;
+                        let (x, y) = event_xy(slots);
                         out.push(Event::MouseMoved { x, y });
                     }
                     FOCUS_IN => out.push(Event::Focused(true)),
                     FOCUS_OUT => out.push(Event::Focused(false)),
                     CONFIGURE_NOTIFY => {
-                        // XConfigureEvent::width and ::height are longs 9 and 10.
-                        let w = *raw.add(8) as u32;
-                        let h = *raw.add(9) as u32;
+                        let (width, height) = configure_size(slots);
+                        let w = u32::try_from(width).unwrap_or(0);
+                        let h = u32::try_from(height).unwrap_or(0);
                         if (w, h) != (self.width, self.height) && w > 0 && h > 0 {
                             self.width = w;
                             self.height = h;
@@ -286,8 +363,7 @@ impl X11Window {
                         }
                     }
                     CLIENT_MESSAGE => {
-                        // XClientMessageEvent::data.l[0] is the 11th long.
-                        let data0 = *raw.add(10) as c_ulong;
+                        let data0 = client_data0(slots);
                         if data0 == self.wm_delete {
                             self.close_requested = true;
                             out.push(Event::CloseRequested);
@@ -484,5 +560,117 @@ mod tests {
         for k in 0x0030..=0x0039 {
             assert!(seen.insert(keysym_to_key(k)), "duplicate mapping at {k:#x}");
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Builds the slots of an `XEvent` by writing fields at their documented
+    /// **byte** offsets, which is the only description of the layout that does
+    /// not just restate the code being tested.
+    fn event_with(fields: &[(usize, i64, bool)]) -> [c_long; 25] {
+        let mut slots = [0_i64; 25];
+        for (byte_offset, value, is_int) in fields {
+            let slot = byte_offset / 8;
+            let half = byte_offset % 8;
+            if *is_int {
+                let masked = i64::from(*value as u32);
+                if half == 0 {
+                    slots[slot] |= masked;
+                } else {
+                    slots[slot] |= masked << 32;
+                }
+            } else {
+                slots[slot] = *value;
+            }
+        }
+        slots
+    }
+
+    #[test]
+    fn a_motion_events_coordinates_come_from_the_right_slot() {
+        // XMotionEvent: `int x` at byte 64, `int y` at byte 68 — two ints
+        // sharing one 8-byte slot. Reading y from the next slot returns
+        // x_root, and reading x from the previous one returns a timestamp.
+        let slots = event_with(&[
+            (56, 0x1234_5678_9ABC, false), // time, the field that used to be read as x
+            (64, 300, true),               // x
+            (68, 180, true),               // y
+            (72, 999, true),               // x_root, which must not be mistaken for y
+        ]);
+        assert_eq!(event_xy(&slots), (300, 180));
+    }
+
+    #[test]
+    fn a_negative_coordinate_stays_negative() {
+        // The pointer leaving the window to the left reports a negative x, and
+        // reading it as unsigned turns that into four billion.
+        let slots = event_with(&[(64, -12, true), (68, -34, true)]);
+        assert_eq!(event_xy(&slots), (-12, -34));
+    }
+
+    #[test]
+    fn a_button_number_comes_from_the_high_half_of_its_slot() {
+        // XButtonEvent: `unsigned int state` at byte 80, `unsigned int button`
+        // at byte 84. Reading the whole slot, or the slot before it, gives
+        // state or x_root — and then Button::Left is never produced, which is
+        // a mouse that does not click.
+        let slots = event_with(&[
+            (72, 1920, true),   // x_root
+            (76, 1080, true),   // y_root
+            (80, 0x0100, true), // state
+            (84, 1, true),      // button: left
+        ]);
+        assert_eq!(event_button(&slots), 1);
+
+        let right = event_with(&[(80, 0, true), (84, 3, true)]);
+        assert_eq!(event_button(&right), 3);
+    }
+
+    #[test]
+    fn every_button_this_engine_names_round_trips() {
+        for (number, expected) in [(1_u32, Button::Left), (2, Button::Middle), (3, Button::Right)] {
+            let slots = event_with(&[(84, i64::from(number), true)]);
+            let decoded = match event_button(&slots) {
+                1 => Button::Left,
+                2 => Button::Middle,
+                3 => Button::Right,
+                other => Button::Other(other as u8),
+            };
+            assert_eq!(decoded, expected, "button {number}");
+        }
+    }
+
+    #[test]
+    fn a_configure_events_size_comes_from_the_right_slot() {
+        // XConfigureEvent has `event` and `window` where the others have
+        // `window`, `root` and `subwindow`, so its fields sit one slot
+        // earlier: `int width` at byte 56, `int height` at byte 60.
+        let slots = event_with(&[
+            (48, 10, true),   // x
+            (52, 20, true),   // y
+            (56, 1600, true), // width
+            (60, 900, true),  // height
+            (64, 0, true),    // border_width, which used to be read as width
+        ]);
+        assert_eq!(configure_size(&slots), (1600, 900));
+    }
+
+    #[test]
+    fn a_client_messages_first_word_comes_from_the_right_slot() {
+        // `data.l[0]` at byte 56, after the padded `int format`. This is the
+        // field carrying WM_DELETE_WINDOW: read from the wrong slot, the
+        // window's close button does nothing.
+        let slots = event_with(&[(40, 0xAA, false), (56, 0x0000_1234, false)]);
+        assert_eq!(client_data0(&slots), 0x0000_1234);
+    }
+
+    #[test]
+    fn the_halves_of_a_slot_do_not_bleed_into_each_other() {
+        let slot = event_with(&[(64, -1, true), (68, 7, true)]);
+        assert_eq!(low(slot[SLOT_XY]), -1);
+        assert_eq!(high(slot[SLOT_XY]), 7);
     }
 }
